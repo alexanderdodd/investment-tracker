@@ -22,6 +22,19 @@ export interface TradeRecord {
   sectorEtfPriceAtTrade: number | null;
 }
 
+/** A buy that still has shares left after FIFO sells. */
+export interface ReplayLot {
+  tradeId: string;
+  buyDate: string;
+  originalShares: number; // shares bought in this trade
+  shares: number; // shares still held from this trade
+  pricePerShare: number; // pure share price, excludes fees
+  totalFees: number; // allocated buy fees on the remaining shares
+  totalCost: number; // remaining cost basis (includes allocated buy fees)
+  spyPriceAtBuy: number | null;
+  sectorEtfPriceAtBuy: number | null;
+}
+
 export interface ReplayPosition {
   ticker: string;
   companyName: string;
@@ -34,6 +47,8 @@ export interface ReplayPosition {
   sectorEtfTicker: string | null;
   spyPriceAtFirstBuy: number | null;
   sectorEtfPriceAtFirstBuy: number | null;
+  /** Remaining lots, oldest first. */
+  lots: ReplayLot[];
 }
 
 export interface ReplayResult {
@@ -48,6 +63,11 @@ export interface ReplayResult {
 }
 
 interface Lot {
+  tradeId: string;
+  buyDate: string;
+  originalShares: number;
+  spyPriceAtBuy: number | null;
+  sectorEtfPriceAtBuy: number | null;
   shares: number;
   pricePerShare: number; // pure share price, excludes fees
   feePerShare: number; // allocated buy fee per share
@@ -56,6 +76,11 @@ interface Lot {
 /** Build a FIFO lot for a buy trade, splitting price from fees. */
 function lotFromBuy(trade: TradeRecord): Lot {
   return {
+    tradeId: trade.id,
+    buyDate: trade.executedAt.toISOString(),
+    originalShares: trade.shares,
+    spyPriceAtBuy: trade.spyPriceAtTrade,
+    sectorEtfPriceAtBuy: trade.sectorEtfPriceAtTrade,
     shares: trade.shares,
     pricePerShare: trade.pricePerShare,
     feePerShare: trade.shares > 0 ? trade.fees / trade.shares : 0,
@@ -155,6 +180,17 @@ export function replayTrades(trades: TradeRecord[]): ReplayResult {
       sectorEtfTicker: state.sectorEtfTicker,
       spyPriceAtFirstBuy: state.spyPriceAtFirstBuy,
       sectorEtfPriceAtFirstBuy: state.sectorEtfPriceAtFirstBuy,
+      lots: state.lots.map((l) => ({
+        tradeId: l.tradeId,
+        buyDate: l.buyDate,
+        originalShares: l.originalShares,
+        shares: l.shares,
+        pricePerShare: l.pricePerShare,
+        totalFees: l.shares * l.feePerShare,
+        totalCost: l.shares * (l.pricePerShare + l.feePerShare),
+        spyPriceAtBuy: l.spyPriceAtBuy,
+        sectorEtfPriceAtBuy: l.sectorEtfPriceAtBuy,
+      })),
     });
   }
 

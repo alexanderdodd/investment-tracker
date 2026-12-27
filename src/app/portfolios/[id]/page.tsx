@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { SimulateSellModal } from "@/components/simulate-sell-modal";
@@ -8,6 +8,18 @@ import { CashModal } from "@/components/cash-modal";
 import { PositionMenu } from "@/components/position-menu";
 import { type FeeModel } from "@/lib/sim-fees";
 import { EFFECTIVE_RATE } from "@/lib/german-tax";
+
+interface Lot {
+  tradeId: string;
+  buyDate: string;
+  originalShares: number;
+  shares: number;
+  pricePerShare: number;
+  totalFees: number;
+  totalCost: number;
+  spyPriceAtBuy: number | null;
+  sectorEtfPriceAtBuy: number | null;
+}
 
 interface Position {
   ticker: string;
@@ -22,6 +34,7 @@ interface Position {
   spyPriceAtFirstBuy: number | null;
   sectorEtfPriceAtFirstBuy: number | null;
   dividendsReceived: number;
+  lots: Lot[];
 }
 
 interface Trade {
@@ -117,6 +130,7 @@ export default function PortfolioDetailPage() {
   const [editingName, setEditingName] = useState<string | null>(null);
   const [savingName, setSavingName] = useState(false);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [duplicating, setDuplicating] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
   const [deletingPortfolio, setDeletingPortfolio] = useState(false);
@@ -212,6 +226,15 @@ export default function PortfolioDetailPage() {
     }
   };
 
+  const toggleExpanded = (ticker: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(ticker)) next.delete(ticker);
+      else next.add(ticker);
+      return next;
+    });
+  };
+
   const saveName = async () => {
     const name = (editingName ?? "").trim();
     if (!name || name === portfolio.name) {
@@ -273,19 +296,34 @@ export default function PortfolioDetailPage() {
     const prevClose = prevCloses[pos.ticker];
     const prevValue = livePrice && prevClose ? pos.shares * prevClose : null;
 
-    // Benchmark: what would SPY have returned?
     const spyNow = livePrices["SPY"];
-    const spyReturn = (pos.spyPriceAtFirstBuy && spyNow)
-      ? (pos.totalCost / pos.spyPriceAtFirstBuy) * spyNow
-      : null;
-
-    // Benchmark: what would sector ETF have returned?
     const etfNow = pos.sectorEtfTicker ? livePrices[pos.sectorEtfTicker] : null;
-    const etfReturn = (pos.sectorEtfPriceAtFirstBuy && etfNow)
-      ? (pos.totalCost / pos.sectorEtfPriceAtFirstBuy) * etfNow
-      : null;
 
-    return { ...pos, livePrice, currentValue, unrealizedPnl, prevValue, spyReturn, etfReturn };
+    // Each remaining buy, valued on its own: what it cost, what it's worth now
+    // and what the same money would be worth in SPY / the sector ETF had it
+    // been invested on that buy's date.
+    const lots = (pos.lots ?? []).map((lot) => ({
+      ...lot,
+      currentValue: livePrice ? lot.shares * livePrice : null,
+      prevValue: livePrice && prevClose ? lot.shares * prevClose : null,
+      spyReturn: lot.spyPriceAtBuy && spyNow ? (lot.totalCost / lot.spyPriceAtBuy) * spyNow : null,
+      etfReturn: lot.sectorEtfPriceAtBuy && etfNow ? (lot.totalCost / lot.sectorEtfPriceAtBuy) * etfNow : null,
+    }));
+
+    // Benchmarks: sum the per-lot benchmarks so each buy is compared from its
+    // own date; fall back to the first-buy price when a lot lacks one.
+    const sumLots = (key: "spyReturn" | "etfReturn") =>
+      lots.length > 0 && lots.every((l) => l[key] != null)
+        ? lots.reduce((s, l) => s + l[key]!, 0)
+        : null;
+    const spyReturn = sumLots("spyReturn") ?? ((pos.spyPriceAtFirstBuy && spyNow)
+      ? (pos.totalCost / pos.spyPriceAtFirstBuy) * spyNow
+      : null);
+    const etfReturn = sumLots("etfReturn") ?? ((pos.sectorEtfPriceAtFirstBuy && etfNow)
+      ? (pos.totalCost / pos.sectorEtfPriceAtFirstBuy) * etfNow
+      : null);
+
+    return { ...pos, lots, livePrice, currentValue, unrealizedPnl, prevValue, spyReturn, etfReturn };
   });
 
   // Column totals for the Positions table footer. Percentages use the cost
@@ -473,15 +511,39 @@ export default function PortfolioDetailPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {positionsWithLive.map((pos) => (
-                    <tr key={pos.ticker} className="border-b border-zinc-50 last:border-b-0 dark:border-zinc-800/50">
+                  {positionsWithLive.map((pos) => {
+                    const hasLots = pos.lots.length > 1;
+                    const isOpen = hasLots && expanded.has(pos.ticker);
+                    return (
+                    <Fragment key={pos.ticker}>
+                    <tr className="border-b border-zinc-50 dark:border-zinc-800/50">
                       <td className="px-4 py-3">
-                        <Link href={`/stocks/${pos.ticker}/valuation`} className="group">
-                          <p className="text-sm font-medium text-zinc-900 group-hover:text-blue-600 dark:text-zinc-100 dark:group-hover:text-blue-400 transition-colors">
-                            {pos.ticker}
-                          </p>
-                          <p className="text-xs text-zinc-500 dark:text-zinc-400">{pos.companyName}</p>
-                        </Link>
+                        <div className="flex items-start gap-2">
+                          {hasLots ? (
+                            <button
+                              onClick={() => toggleExpanded(pos.ticker)}
+                              aria-expanded={isOpen}
+                              aria-label={`${isOpen ? "Hide" : "Show"} ${pos.ticker} purchases`}
+                              title={`${pos.lots.length} purchases`}
+                              className="mt-0.5 rounded p-0.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200 transition-colors"
+                            >
+                              <svg className={`h-4 w-4 transition-transform ${isOpen ? "rotate-90" : ""}`} viewBox="0 0 20 20" fill="currentColor">
+                                <path fillRule="evenodd" d="M7.21 14.77a.75.75 0 01.02-1.06L11.168 10 7.23 6.29a.75.75 0 111.04-1.08l4.5 4.25a.75.75 0 010 1.08l-4.5 4.25a.75.75 0 01-1.06-.02z" clipRule="evenodd" />
+                              </svg>
+                            </button>
+                          ) : (
+                            <span className="w-5 shrink-0" />
+                          )}
+                          <Link href={`/stocks/${pos.ticker}/valuation`} className="group">
+                            <p className="text-sm font-medium text-zinc-900 group-hover:text-blue-600 dark:text-zinc-100 dark:group-hover:text-blue-400 transition-colors">
+                              {pos.ticker}
+                            </p>
+                            <p className="text-xs text-zinc-500 dark:text-zinc-400">{pos.companyName}</p>
+                            {hasLots && (
+                              <p className="text-[11px] text-zinc-400 dark:text-zinc-500">{pos.lots.length} purchases</p>
+                            )}
+                          </Link>
+                        </div>
                       </td>
                       <td className="px-3 py-3 text-right text-sm text-zinc-700 dark:text-zinc-300">
                         {pos.shares}
@@ -546,7 +608,60 @@ export default function PortfolioDetailPage() {
                         )}
                       </td>
                     </tr>
-                  ))}
+                    {isOpen && pos.lots.map((lot) => (
+                      <tr
+                        key={lot.tradeId}
+                        className="border-b border-zinc-50 bg-zinc-50/60 text-zinc-600 dark:border-zinc-800/50 dark:bg-zinc-800/20 dark:text-zinc-400"
+                      >
+                        <td className="py-2 pl-11 pr-4 text-xs">
+                          Bought {new Date(lot.buyDate).toLocaleDateString()}
+                          {lot.shares < lot.originalShares && (
+                            <span className="block text-[11px] text-zinc-400 dark:text-zinc-500">
+                              {+(lot.originalShares - lot.shares).toFixed(4)} of {lot.originalShares} sold
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-right text-xs">{lot.shares}</td>
+                        <td
+                          className="px-3 py-2 text-right text-xs"
+                          title={lot.totalFees > 0 ? `Pure price ${fmt(lot.pricePerShare)} + fees ${fmt(lot.totalFees)}` : undefined}
+                        >
+                          {fmt(lot.pricePerShare)}
+                          {lot.totalFees > 0 && (
+                            <span className="block text-[11px] text-zinc-400 dark:text-zinc-500">
+                              +{fmt(lot.totalFees)} fees
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2"></td>
+                        <td className="px-3 py-2 text-right text-xs">
+                          {lot.currentValue && lot.prevValue ? <PnlText value={lot.currentValue} basis={lot.prevValue} /> : "-"}
+                        </td>
+                        <td className="px-3 py-2 text-right text-xs">
+                          {lot.currentValue ? fmt(lot.currentValue) : "-"}
+                        </td>
+                        <td className="px-3 py-2 text-right text-xs">
+                          {weightOfInvested(lot.currentValue) != null ? fmtWeight(weightOfInvested(lot.currentValue)!) : "-"}
+                        </td>
+                        <td className="px-3 py-2 text-right text-xs">
+                          {lot.currentValue ? <PnlText value={lot.currentValue} basis={lot.totalCost} /> : "-"}
+                        </td>
+                        <td className="px-3 py-2 text-right text-xs">
+                          {lot.currentValue ? <EffectivePnlText value={lot.currentValue} basis={lot.totalCost} /> : "-"}
+                        </td>
+                        <td className="px-3 py-2 text-right text-xs">
+                          {lot.spyReturn ? <PnlText value={lot.spyReturn} basis={lot.totalCost} /> : "-"}
+                        </td>
+                        <td className="px-3 py-2 text-right text-xs">
+                          {lot.etfReturn ? <PnlText value={lot.etfReturn} basis={lot.totalCost} /> : "-"}
+                        </td>
+                        <td className="px-3 py-2"></td>
+                        <td className="px-3 py-2"></td>
+                      </tr>
+                    ))}
+                    </Fragment>
+                    );
+                  })}
                 </tbody>
                 <tfoot>
                   <tr className="border-t-2 border-zinc-200 text-sm font-medium dark:border-zinc-700">
