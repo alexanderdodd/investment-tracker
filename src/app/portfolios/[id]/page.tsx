@@ -122,7 +122,7 @@ export default function PortfolioDetailPage() {
   const [deletingPortfolio, setDeletingPortfolio] = useState(false);
 
   const loadData = useCallback(() => {
-    return fetch(`/api/portfolios/${id}`)
+    return fetch(`/api/portfolios/${id}`, { cache: "no-store" })
       .then((r) => r.json())
       .then((d) => setData(d))
       .catch(() => {})
@@ -147,7 +147,7 @@ export default function PortfolioDetailPage() {
     Promise.all(
       [...tickers].map(async (ticker) => {
         try {
-          const res = await fetch(`/api/stocks/${ticker}/price`);
+          const res = await fetch(`/api/stocks/${ticker}/price`, { cache: "no-store" });
           if (!res.ok) return null;
           const json = await res.json();
           return {

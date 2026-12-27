@@ -2,7 +2,10 @@ import { NextResponse } from "next/server";
 import { normalizeCurrency } from "@/lib/currency";
 import { fetchHistoricalClose } from "@/lib/yahoo-history";
 
-export const revalidate = 60;
+// Live quotes must never come from a cache: Next's stale-while-revalidate
+// would hand back an old price on the first request and only refresh it in
+// the background, so a page showed stale values until it was reloaded.
+export const dynamic = "force-dynamic";
 
 // GET: fetch current stock price + optional chart data
 // ?chart=true&range=5y returns historical prices for charting
@@ -46,7 +49,7 @@ export async function GET(
   try {
     const res = await fetch(
       `https://query1.finance.yahoo.com/v8/finance/chart/${upper}?interval=${interval}&range=${range}`,
-      { headers: { "User-Agent": "Mozilla/5.0" }, next: { revalidate: 60 } }
+      { headers: { "User-Agent": "Mozilla/5.0" }, cache: "no-store" }
     );
 
     if (!res.ok) {
